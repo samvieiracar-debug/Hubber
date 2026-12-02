@@ -11,6 +11,7 @@ use std::{
 pub const REPOSITORY: &str = "samvieiracar-debug/Hubber";
 pub const RELEASES_URL: &str = "https://github.com/samvieiracar-debug/Hubber/releases";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const MANIFEST: &str = "hub-update.json";
 const SIZE_LIMIT: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -152,6 +153,36 @@ fn check_for(installed: Version) -> Result<Availability> {
     if response.status() == StatusCode::NOT_FOUND {
         return Ok(Availability::NoRelease);
     }
+    if response.status() == StatusCode::TOO_MANY_REQUESTS
+        || (response.status() == StatusCode::FORBIDDEN
+            && (response
+                .headers()
+                .get("x-ratelimit-remaining")
+                .is_some_and(|value| value == "0")
+                || response.headers().contains_key("retry-after")))
+    {
+        return check_manifest(installed);
+    }
+    evaluate_response(response, installed)
+}
+
+fn check_manifest(installed: Version) -> Result<Availability> {
+    let client = client(asset_redirects(MANIFEST), Duration::from_secs(25))?;
+    let url = format!("{RELEASES_URL}/latest/download/{MANIFEST}");
+    let response = client
+        .get(url)
+        .send()
+        .context("Consultar o manifesto de atualização do Hubber.")?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(Availability::NoRelease);
+    }
+    evaluate_response(response, installed)
+}
+
+fn evaluate_response(
+    response: reqwest::blocking::Response,
+    installed: Version,
+) -> Result<Availability> {
     let mut bytes = Vec::new();
     response
         .error_for_status()?
@@ -172,23 +203,43 @@ pub struct Prepared {
     size: u64,
 }
 
-pub fn download(candidate: Candidate, directory: PathBuf) -> Result<Prepared> {
-    let redirects = Policy::custom(|attempt| {
-        if attempt.previous().len() < 4
-            && allowed_host(
-                attempt.url(),
-                &[
-                    "release-assets.githubusercontent.com",
-                    "objects.githubusercontent.com",
-                ],
-            )
-        {
+fn asset_redirects(name: &str) -> Policy {
+    let name = name.to_owned();
+    Policy::custom(move |attempt| {
+        let url = attempt.url();
+        let cdn = allowed_host(
+            url,
+            &[
+                "release-assets.githubusercontent.com",
+                "objects.githubusercontent.com",
+            ],
+        );
+        let expected = allowed_host(url, &["github.com"])
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url
+                .path()
+                .strip_prefix(&format!("/{REPOSITORY}/releases/download/"))
+                .and_then(|path| path.split_once('/'))
+                .is_some_and(|(tag, file)| {
+                    tag.strip_prefix('v').and_then(Version::parse).is_some() && file == name
+                });
+        if attempt.previous().len() < 4 && (cdn || expected) {
             attempt.follow()
         } else {
             attempt.error("Redirecionamento fora do GitHub Releases.")
         }
-    });
-    let client = client(redirects, Duration::from_secs(180))?;
+    })
+}
+
+pub fn download(candidate: Candidate, directory: PathBuf) -> Result<Prepared> {
+    let name = candidate
+        .url
+        .path()
+        .rsplit('/')
+        .next()
+        .context("Nome de instalador inválido.")?;
+    let client = client(asset_redirects(name), Duration::from_secs(180))?;
     let response = client
         .get(candidate.url.clone())
         .send()
@@ -411,6 +462,10 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let prepared = download(candidate, directory.path().to_owned())?;
         assert!(prepared.file.exists());
+        assert!(matches!(
+            check_manifest(installed)?,
+            Availability::Available(_)
+        ));
         Ok(())
     }
 }
