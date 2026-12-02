@@ -263,9 +263,12 @@ pub fn download(candidate: Candidate, directory: PathBuf) -> Result<Prepared> {
         &candidate.digest,
     )?;
     file.as_file_mut().sync_all()?;
-    verify_installer(file.path(), candidate.version)?;
+    // Windows loads PE resources by reopening the executable. Release the
+    // temporary writer first while retaining ownership of the file's path.
+    let file = file.into_temp_path();
+    verify_installer(&file, candidate.version)?;
     Ok(Prepared {
-        file: file.into_temp_path(),
+        file,
         version: candidate.version,
         digest: candidate.digest,
         size: candidate.size,
