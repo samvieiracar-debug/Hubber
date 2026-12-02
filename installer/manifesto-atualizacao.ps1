@@ -8,7 +8,9 @@ if (!$nome.Success -or $arquivo.Length -le 0 -or $arquivo.Length -gt 128MB) {
     throw 'Informe um instalador do Hub gerado por empacotar.ps1.'
 }
 $versao = $nome.Groups[1].Value
-if ($arquivo.VersionInfo.FileVersion -ne "$versao.0") {
+$meta = $arquivo.VersionInfo
+$versaoDoArquivo = @($meta.FileMajorPart, $meta.FileMinorPart, $meta.FileBuildPart, $meta.FilePrivatePart) -join '.'
+if ($versaoDoArquivo -ne "$versao.0") {
     throw 'A versão do arquivo difere do nome do instalador.'
 }
 $dados = [ordered]@{
