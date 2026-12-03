@@ -162,6 +162,25 @@ fn appearance(app: &mut HubApp, ui: &mut Ui) {
             );
             ui.selectable_value(&mut value.language, Language::English, "English");
         });
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+        let system_reduces = app.system_reduces_motion;
+        ui.label(title(t("Animações", "Animations"), 19.0));
+        let mut reduce = value.reduce_motion || system_reduces;
+        let preference = egui::Checkbox::new(&mut reduce, t("Reduzir movimento", "Reduce motion"));
+        if ui.add_enabled(!system_reduces, preference).changed() {
+            value.reduce_motion = reduce;
+        }
+        if system_reduces {
+            muted(
+                ui,
+                t(
+                    "Os efeitos de animação estão desativados no Windows.",
+                    "Animation effects are disabled in Windows.",
+                ),
+            );
+        }
     });
     if value != app.preferences.saved && persist(app, value) {
         i18n::set_english(app.preferences.saved.language == Language::English);
@@ -171,7 +190,7 @@ fn appearance(app: &mut HubApp, ui: &mut Ui) {
     }
 }
 
-fn persist(app: &mut HubApp, new: Settings) -> bool {
+pub(super) fn persist(app: &mut HubApp, new: Settings) -> bool {
     match app
         .settings_store
         .update_settings(&app.preferences.saved, &new)

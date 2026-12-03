@@ -353,6 +353,9 @@ fn project_overview(store: &Store, previews: &mut HashMap<String, home::ProjectP
 #[path = "ui_updates.rs"]
 mod update_ui;
 
+#[path = "ui_motion.rs"]
+mod motion;
+
 pub struct HubApp {
     #[cfg(feature = "captura-interface")]
     capture: Option<capture::Sequence>,
@@ -396,6 +399,8 @@ pub struct HubApp {
     cloud: cloud_ui::CloudView,
     git: git_ui::GitView,
     updates: update_ui::UpdatesView,
+    transition: motion::Transition,
+    system_reduces_motion: bool,
 }
 
 impl HubApp {
@@ -476,6 +481,8 @@ impl HubApp {
             cloud,
             git: git_ui::GitView::default(),
             updates,
+            transition: motion::Transition::default(),
+            system_reduces_motion: motion::system_reduces_motion(),
             issued_key_connection: None,
             server: None,
             server_pending: false,
@@ -493,7 +500,15 @@ impl HubApp {
         self.selected.as_deref() == Some(project)
     }
 
+    fn motion_reduced(&self) -> bool {
+        self.system_reduces_motion || self.preferences.saved.reduce_motion
+    }
+
     fn open_project(&mut self, id: String) {
+        self.open_project_section(id, Section::Board);
+    }
+
+    fn open_project_section(&mut self, id: String, section: Section) {
         if !self.active_is(&id) {
             self.project = None;
             self.confirm_roblox = false;
@@ -517,7 +532,7 @@ impl HubApp {
         }
         self.submit(Job::Project(id.clone()));
         self.selected = Some(id);
-        self.section = Section::Board;
+        self.section = section;
     }
 
     fn show_section(&mut self, section: Section) {
@@ -896,92 +911,93 @@ impl HubApp {
                 }
             });
         sidebar_rule_with_color(ui, palette::border());
+        let project = self
+            .project
+            .as_ref()
+            .filter(|_| Section::PANELS.contains(&self.section))
+            .map(|project| project.id.clone());
+        let page = motion::Page {
+            section: self.section,
+            project,
+        };
+        let animate = !self.motion_reduced();
+        let margin = self.transition.margins(ui.ctx(), page, animate);
         egui::ScrollArea::vertical()
             .id_salt(("page", self.section.title(), &self.selected))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                Frame::new()
-                    .inner_margin(Margin::symmetric(28, 25))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if let Some((message, error)) = &self.status {
-                            Frame::new()
-                                .fill(if *error {
-                                    palette::tone((253, 234, 237), (75, 42, 50))
-                                } else {
-                                    palette::tone((228, 245, 236), (27, 62, 50))
-                                })
-                                .corner_radius(8)
-                                .inner_margin(Margin::symmetric(12, 8))
-                                .show(ui, |ui| {
-                                    ui.colored_label(
-                                        if *error {
-                                            palette::danger()
-                                        } else {
-                                            palette::positive()
-                                        },
-                                        i18n::message(message).as_ref(),
-                                    );
-                                });
-                            ui.add_space(10.0);
+                Frame::new().inner_margin(margin).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if let Some((message, error)) = &self.status {
+                        Frame::new()
+                            .fill(if *error {
+                                palette::tone((253, 234, 237), (75, 42, 50))
+                            } else {
+                                palette::tone((228, 245, 236), (27, 62, 50))
+                            })
+                            .corner_radius(8)
+                            .inner_margin(Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.colored_label(
+                                    if *error {
+                                        palette::danger()
+                                    } else {
+                                        palette::positive()
+                                    },
+                                    i18n::message(message).as_ref(),
+                                );
+                            });
+                        ui.add_space(10.0);
+                    }
+                    match self.section {
+                        Section::Hub => content_column(ui, 1320.0, |ui| home::show(self, ui)),
+                        Section::Settings => {
+                            content_column(ui, 1000.0, |ui| preferences::show(self, ui))
                         }
-                        match self.section {
-                            Section::Hub => content_column(ui, 1320.0, |ui| home::show(self, ui)),
-                            Section::Settings => {
-                                content_column(ui, 1000.0, |ui| preferences::show(self, ui))
-                            }
-                            Section::Mcp => content_column(ui, 1240.0, |ui| mcp::show(self, ui)),
-                            section => {
-                                if let Some(project) = self.project.clone() {
-                                    match section {
-                                        Section::Board => board::show(self, ui, &project),
-                                        Section::Git => {
-                                            if git_ui::show(
-                                                &mut self.git,
-                                                ui,
-                                                &project,
-                                                &self.settings_store,
-                                                self.cloud.project_github_connection(),
-                                            ) {
-                                                self.cloud.sign_in_from_project(ui.ctx());
-                                            }
-                                            if string(&project.data["project"], "sourcePath")
-                                                .is_empty()
-                                                && ui
-                                                    .button(i18n::choose(
-                                                        "Escolher pasta do projeto",
-                                                        "Choose project folder",
-                                                    ))
-                                                    .clicked()
-                                            {
-                                                preferences::open_project_folders(
-                                                    self,
-                                                    &project.id,
-                                                );
-                                            }
+                        Section::Mcp => content_column(ui, 1240.0, |ui| mcp::show(self, ui)),
+                        section => {
+                            if let Some(project) = self.project.clone() {
+                                match section {
+                                    Section::Board => board::show(self, ui, &project),
+                                    Section::Git => {
+                                        if git_ui::show(
+                                            &mut self.git,
+                                            ui,
+                                            &project,
+                                            &self.settings_store,
+                                            self.cloud.project_github_connection(),
+                                        ) {
+                                            self.cloud.sign_in_from_project(ui.ctx());
                                         }
-                                        Section::ProjectBackup => {
-                                            cloud_ui::project(self, ui, &project)
+                                        if string(&project.data["project"], "sourcePath").is_empty()
+                                            && ui
+                                                .button(i18n::choose(
+                                                    "Escolher pasta do projeto",
+                                                    "Choose project folder",
+                                                ))
+                                                .clicked()
+                                        {
+                                            preferences::open_project_folders(self, &project.id);
                                         }
-                                        Section::Agents => data::agents(self, ui, &project),
-                                        Section::Versions => data::versions(self, ui, &project),
-                                        Section::Notes => {
-                                            data::records(self, ui, &project, "notes")
-                                        }
-                                        Section::Reports => {
-                                            data::records(self, ui, &project, "reports")
-                                        }
-                                        Section::Project => content_column(ui, 1180.0, |ui| {
-                                            project_panel::show(self, ui, &project);
-                                        }),
-                                        _ => {}
                                     }
-                                } else {
-                                    ui.spinner();
+                                    Section::ProjectBackup => cloud_ui::project(self, ui, &project),
+                                    Section::Agents => data::agents(self, ui, &project),
+                                    Section::Versions => data::versions(self, ui, &project),
+                                    Section::Notes => data::records(self, ui, &project, "notes"),
+                                    Section::Reports => {
+                                        data::records(self, ui, &project, "reports")
+                                    }
+                                    Section::Project => content_column(ui, 1180.0, |ui| {
+                                        project_panel::show(self, ui, &project);
+                                    }),
+                                    _ => {}
                                 }
+                            } else {
+                                ui.spinner();
                             }
                         }
-                    });
+                    }
+                });
             });
     }
 
@@ -1116,6 +1132,14 @@ impl eframe::App for HubApp {
         let dark = self.preferences.dark(ctx);
         if dark != palette::is_dark() {
             configure_colors(ctx, dark);
+        }
+        let animation = if self.motion_reduced() {
+            0.0
+        } else {
+            motion::EXPAND_SECONDS
+        };
+        if ctx.global_style().animation_time != animation {
+            ctx.global_style_mut(|style| style.animation_time = animation);
         }
         self.tick(ctx);
         self.updates.poll(ctx);

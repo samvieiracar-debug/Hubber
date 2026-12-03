@@ -16,6 +16,14 @@ pub enum Language {
     English,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ProjectOrder {
+    #[default]
+    Added,
+    Name,
+    Active,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
@@ -25,6 +33,9 @@ pub struct Settings {
     pub language: Language,
     pub mcp_address: String,
     pub check_updates_on_startup: bool,
+    pub reduce_motion: bool,
+    pub project_list: bool,
+    pub project_order: ProjectOrder,
 }
 
 impl Default for Settings {
@@ -36,6 +47,9 @@ impl Default for Settings {
             language: Language::Portuguese,
             mcp_address: "127.0.0.1:8765".to_owned(),
             check_updates_on_startup: true,
+            reduce_motion: false,
+            project_list: false,
+            project_order: ProjectOrder::default(),
         }
     }
 }

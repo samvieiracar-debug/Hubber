@@ -105,6 +105,24 @@ impl Store {
         }
         let current = read(&tx, self.path())?;
         let mut value = Settings {
+            reduce_motion: merge(
+                "animações",
+                &base.reduce_motion,
+                &proposed.reduce_motion,
+                &current.reduce_motion,
+            )?,
+            project_list: merge(
+                "lista de projetos",
+                &base.project_list,
+                &proposed.project_list,
+                &current.project_list,
+            )?,
+            project_order: merge(
+                "ordem dos projetos",
+                &base.project_order,
+                &proposed.project_order,
+                &current.project_order,
+            )?,
             check_updates_on_startup: merge(
                 "verificação de atualizações",
                 &base.check_updates_on_startup,

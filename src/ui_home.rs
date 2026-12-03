@@ -1,10 +1,14 @@
-use super::i18n::tr;
+use super::i18n::{choose as t, tr};
 use super::palette;
-use super::{HubApp, board, items, number, primary_button, shorten, string, title};
+use super::{
+    HubApp, Section, board, items, number, preferences, primary_button, shorten, string, title,
+};
+use crate::settings::ProjectOrder;
 use crate::store::{Project, ProjectSummary};
 use eframe::egui::{
     self, Color32, Frame, Label, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
 };
+use std::{cmp::Reverse, collections::HashMap};
 
 #[derive(Clone)]
 pub(super) struct ProjectPreview {
@@ -37,14 +41,15 @@ mod tests {
             name: "Versões".into(),
             revision: 1,
         };
-        for (english, heading, action) in [
-            (true, "Your projects", "Open dashboard"),
-            (false, "Seus projetos", "Abrir painel"),
+        for (english, heading, action, menu) in [
+            (true, "Your projects", "Open dashboard", "Open in"),
+            (false, "Seus projetos", "Abrir painel", "Abrir em"),
         ] {
             i18n::set_english(english);
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 intro(ui, 1, 2);
                 project_card(ui, &project, None, false, false);
+                project_row(ui, &project, None);
             });
             let labels: Vec<_> = output
                 .shapes
@@ -58,11 +63,37 @@ mod tests {
                 })
                 .collect();
             assert!(
-                labels.contains(&heading) && labels.contains(&action),
+                labels.contains(&heading) && labels.contains(&action) && labels.contains(&menu),
                 "{labels:?}"
             );
             assert!(labels.contains(&"Versões"), "{labels:?}");
         }
+    }
+
+    #[test]
+    fn project_order_keeps_registration_order_and_sorts_by_name_or_activity() {
+        let make = |id: &str, name: &str| ProjectSummary {
+            id: id.into(),
+            name: name.into(),
+            revision: 1,
+        };
+        let z = make("z", "Zebra");
+        let a = make("a", "abelha");
+        let b = make("b", "Beija-flor");
+        let project = Project {
+            id: "z".into(),
+            name: z.name.clone(),
+            revision: 1,
+            data: serde_json::json!({"tasks": [{"state":"progress"}]}),
+        };
+        let previews = HashMap::from([("z".to_owned(), ProjectPreview::from_project(&project))]);
+        let mut entries = [&z, &a, &b];
+        order_projects(&mut entries, ProjectOrder::Added, &previews);
+        assert_eq!(entries.map(|project| project.id.as_str()), ["z", "a", "b"]);
+        order_projects(&mut entries, ProjectOrder::Name, &previews);
+        assert_eq!(entries.map(|project| project.id.as_str()), ["a", "b", "z"]);
+        order_projects(&mut entries, ProjectOrder::Active, &previews);
+        assert_eq!(entries.map(|project| project.id.as_str()), ["z", "a", "b"]);
     }
 }
 
@@ -138,9 +169,33 @@ pub(super) fn show(app: &mut HubApp, ui: &mut Ui) {
             }
         });
     });
-    ui.add_space(13.0);
+    ui.add_space(8.0);
+    let mut prefs = app.preferences.saved.clone();
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut prefs.project_list, false, t("Cartões", "Cards"));
+        ui.selectable_value(&mut prefs.project_list, true, t("Lista", "List"));
+        ui.separator();
+        let label = ui.label(t("Ordenar por", "Sort by"));
+        egui::ComboBox::from_id_salt("project-sort")
+            .selected_text(order_label(prefs.project_order))
+            .show_ui(ui, |ui| {
+                for order in [
+                    ProjectOrder::Added,
+                    ProjectOrder::Name,
+                    ProjectOrder::Active,
+                ] {
+                    ui.selectable_value(&mut prefs.project_order, order, order_label(order));
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    });
+    if prefs != app.preferences.saved {
+        preferences::persist(app, prefs);
+    }
+    ui.add_space(12.0);
     let query = app.project_filter.trim().to_lowercase();
-    let visible: Vec<_> = app
+    let mut visible: Vec<_> = app
         .projects
         .iter()
         .filter(|project| query.is_empty() || project.name.to_lowercase().contains(&query))
@@ -154,6 +209,24 @@ pub(super) fn show(app: &mut HubApp, ui: &mut Ui) {
             })
             .color(palette::secondary()),
         );
+        return;
+    }
+    order_projects(
+        &mut visible,
+        app.preferences.saved.project_order,
+        &app.previews,
+    );
+    if app.preferences.saved.project_list {
+        let mut open = None;
+        for project in visible {
+            if let Some(section) = project_row(ui, project, app.previews.get(&project.id)) {
+                open = Some((project.id.clone(), section));
+            }
+            ui.add_space(5.0);
+        }
+        if let Some((id, section)) = open {
+            app.open_project_section(id, section);
+        }
         return;
     }
     let columns = match ui.available_width() {
@@ -185,6 +258,122 @@ pub(super) fn show(app: &mut HubApp, ui: &mut Ui) {
     }
     if let Some(id) = open {
         app.open_project(id);
+    }
+}
+
+fn order_label(order: ProjectOrder) -> &'static str {
+    match order {
+        ProjectOrder::Added => t("Ordem de cadastro", "Order added"),
+        ProjectOrder::Name => t("Nome", "Name"),
+        ProjectOrder::Active => t("Atividades em andamento", "Active tasks"),
+    }
+}
+
+fn order_projects(
+    projects: &mut [&ProjectSummary],
+    order: ProjectOrder,
+    previews: &HashMap<String, ProjectPreview>,
+) {
+    match order {
+        ProjectOrder::Added => {}
+        ProjectOrder::Name => projects.sort_by_cached_key(|project| project.name.to_lowercase()),
+        ProjectOrder::Active => projects.sort_by_cached_key(|project| {
+            let active = previews
+                .get(&project.id)
+                .map_or(0, |preview| preview.active);
+            (Reverse(active), project.name.to_lowercase())
+        }),
+    }
+}
+
+fn project_row(
+    ui: &mut Ui,
+    project: &ProjectSummary,
+    preview: Option<&ProjectPreview>,
+) -> Option<Section> {
+    ui.push_id(&project.id, |ui| {
+        let mut target = None;
+        super::panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.menu_button(t("Abrir em", "Open in"), |ui| {
+                    for section in [
+                        Section::Board,
+                        Section::Project,
+                        Section::Git,
+                        Section::Versions,
+                        Section::ProjectBackup,
+                    ] {
+                        if ui.button(section.title()).clicked() {
+                            target = Some(section);
+                            ui.close();
+                        }
+                    }
+                });
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let name = ui.add(
+                        egui::Button::new(title(&project.name, 17.0).color(palette::ink()))
+                            .truncate(),
+                    );
+                    if name.on_hover_text(&project.name).clicked() {
+                        target = Some(Section::Board);
+                    }
+                    if let Some(preview) = preview {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(task_count(preview.tasks))
+                                    .color(palette::secondary()),
+                            );
+                            if preview.active > 0 {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} {}",
+                                        preview.active,
+                                        t("em andamento", "in progress")
+                                    ))
+                                    .color(palette::accent_blue()),
+                                );
+                            }
+                            if !preview.release.is_empty() {
+                                ui.label(
+                                    RichText::new(&preview.release).color(palette::secondary()),
+                                );
+                            }
+                        });
+                    }
+                });
+            });
+            if let Some(preview) = preview
+                && [&preview.description, &preview.focus, &preview.status]
+                    .iter()
+                    .any(|value| !value.is_empty())
+            {
+                egui::CollapsingHeader::new(t("Detalhes", "Details"))
+                    .id_salt("project-details")
+                    .show(ui, |ui| {
+                        if !preview.description.is_empty() {
+                            ui.label(&preview.description);
+                        }
+                        if !preview.status.is_empty() {
+                            ui.label(&preview.status);
+                        }
+                        if !preview.focus.is_empty() {
+                            ui.label(title(tr("Atividade em foco"), 12.5));
+                            ui.label(&preview.focus);
+                        }
+                    });
+            }
+        });
+        target
+    })
+    .inner
+}
+
+fn task_count(tasks: usize) -> String {
+    match tasks {
+        0 => tr("Sem atividades").into(),
+        1 => tr("1 atividade").into(),
+        count => format!("{count} {}", tr("atividades")),
     }
 }
 
@@ -399,13 +588,8 @@ fn project_card(
                                     .color(palette::ink()),
                             );
                         } else if let Some(preview) = preview {
-                            let activity = match preview.tasks {
-                                0 => tr("Sem atividades").into(),
-                                1 => tr("1 atividade").into(),
-                                count => format!("{count} {}", tr("atividades")),
-                            };
                             ui.label(
-                                RichText::new(activity)
+                                RichText::new(task_count(preview.tasks))
                                     .size(13.0)
                                     .color(palette::secondary()),
                             );

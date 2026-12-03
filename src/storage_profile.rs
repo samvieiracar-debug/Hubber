@@ -50,6 +50,9 @@ mod tests {
             language: Language::English,
             mcp_address: "192.168.1.20:8888".into(),
             check_updates_on_startup: false,
+            reduce_motion: true,
+            project_list: true,
+            project_order: crate::settings::ProjectOrder::Name,
         };
         app.save_settings(&prefs)?;
         let project = app.create_project("new", "Projeto: teste")?;
